@@ -27,8 +27,10 @@ object SubscriptionParser {
         for (userAgent in userAgents) {
             val connection = URL(url).openConnection() as HttpURLConnection
             try {
-                connection.connectTimeout = 12_000
-                connection.readTimeout = 20_000
+                connection.connectTimeout = 20_000
+                // 读超时不能再按 20s 卡：实测有订阅站点单次拉取要 21s+，
+                // 掐断后导入会静默失败，用户只看到「什么都没有」。
+                connection.readTimeout = 60_000
                 connection.instanceFollowRedirects = true
                 connection.setRequestProperty("User-Agent", userAgent)
                 connection.setRequestProperty("Accept", "text/yaml,text/plain,application/yaml,*/*")
@@ -38,6 +40,12 @@ object SubscriptionParser {
                 }
                 lastError = "订阅服务器返回 $status"
                 if (status != HttpURLConnection.HTTP_FORBIDDEN) break
+            } catch (failure: Exception) {
+                // 把超时/证书/TLS 之类的原因原样带出去，别再只报一句笼统的失败。
+                val reason = failure.message?.takeIf(String::isNotBlank)
+                    ?: failure.javaClass.simpleName
+                lastError = "订阅下载失败：$reason"
+                break
             } finally {
                 connection.disconnect()
             }
@@ -91,7 +99,10 @@ object SubscriptionParser {
     }
 
     private fun toJsonValue(value: Any?): Any? = when (value) {
-        null -> JSONObject.NULL
+        // YAML 里 `flow:` 这种空值解析出来是 null。若原样存成 JSONObject.NULL，
+        // 后面统统用 optString 读，会拿到字面量 "null" 而不是空串，
+        // 于是 `"flow": "null"` 被送进内核，整份配置报 unsupported flow: null。
+        null -> ""
         is Map<*, *> -> mapToJson(value)
         is List<*> -> JSONArray(value.map(::toJsonValue))
         else -> value
@@ -188,7 +199,8 @@ object SubscriptionParser {
         query["allowInsecure"]?.let { raw.put("skip-cert-verify", it == "1" || it.equals("true", true)) }
         query["type"]?.let { raw.put("network", it) }
         query["security"]?.let { raw.put("tls", it != "none") }
-        query["flow"]?.let { raw.put("flow", it) }
+        query["flow"]?.takeIf { it.equals("xtls-rprx-vision", ignoreCase = true) }
+            ?.let { raw.put("flow", it) }
         query["obfs"]?.let { raw.put("obfs", it) }
         query["obfs-password"]?.let { raw.put("obfs-password", it) }
         query["obfsParam"]?.let { raw.put("obfs-password", it) }

@@ -1,5 +1,6 @@
 package com.skeidno.networkmanager.vpn
 
+import android.util.Log
 import com.skeidno.networkmanager.data.AppState
 import com.skeidno.networkmanager.data.FallbackTarget
 import com.skeidno.networkmanager.data.LOCAL_DNS_WILDCARD_PREFIX
@@ -78,7 +79,17 @@ object SingBoxConfigBuilder {
             ?.takeIf { id -> state.nodes.any { it.id == id } }
             .orEmpty()
         val outbounds = JSONArray()
-        orderedNodes.forEach { outbounds.put(toOutbound(it, nodeIdsByName, relayId)) }
+        orderedNodes.forEach { node ->
+            val outbound = toOutbound(node, nodeIdsByName, relayId)
+            // 内核只会报一句 `initialize outbound[6]: ...`，不给节点名。
+            // 有了这条索引日志，才能在带几十个节点的订阅里定位到底是哪一个。
+            Log.d(
+                "SingBoxConfig",
+                "outbound[${outbounds.length()}] type=${outbound.optString("type")} " +
+                    "flow=${outbound.optString("flow")} node=${node.name}",
+            )
+            outbounds.put(outbound)
+        }
         if (orderedNodes.isNotEmpty()) {
             outbounds.put(
                 JSONObject()
@@ -390,7 +401,13 @@ object SingBoxConfigBuilder {
                 .put("alter_id", raw.optInt("alterId", 0))
             "vless" -> outbound
                 .put("uuid", raw.getString("uuid"))
-                .apply { raw.optString("flow").takeIf(String::isNotBlank)?.let { put("flow", it) } }
+                .apply {
+                    // 只认 sing-box 支持的那一个值。注意 optString 遇到 JSON 的 null
+                    // 会返回字符串 "null"，原样塞进去内核会判 `unsupported flow: null`
+                    // 并拒掉整份配置 —— 一个节点字段脏，全部节点一起废。
+                    val flow = raw.optString("flow").trim()
+                    if (flow.equals("xtls-rprx-vision", ignoreCase = true)) put("flow", flow)
+                }
             "trojan", "hysteria2" -> outbound.put("password", raw.getString("password"))
             "socks", "http" -> {
                 raw.optString("username").takeIf(String::isNotBlank)?.let { outbound.put("username", it) }
@@ -464,6 +481,16 @@ object SingBoxConfigBuilder {
         }
     }
 
+    /**
+     * optString 会把 JSON 的 null 读成字面量 "null"，这种脏值直接进配置就是
+     * `server_name: "null"` / `unsupported flow: null` 这类整份拒绝的祸根。
+     * 统一当成空值处理，调用方再决定兜底。
+     */
+    private fun JSONObject.optClean(name: String, fallback: String = ""): String {
+        val value = optString(name).trim()
+        return if (value.isEmpty() || value.equals("null", ignoreCase = true)) fallback else value
+    }
+
     private fun addTls(outbound: JSONObject, raw: JSONObject, type: String) {
         // 节点本身已经是 sing-box 原生格式（tls 是个对象而不是开关）就直接透传。
         // 不这么接住的话，下面按 Clash 键名重建时会因为找不到 `tls: true` 而整段跳过，
@@ -476,36 +503,38 @@ object SingBoxConfigBuilder {
         if (!enabled) return
         val tls = JSONObject()
             .put("enabled", true)
-            .put("server_name", raw.optString("sni", raw.optString("servername", raw.optString("server"))))
+            .put(
+                "server_name",
+                raw.optClean("sni").ifBlank {
+                    raw.optClean("servername").ifBlank { raw.optClean("server") }
+                },
+            )
             .put("insecure", raw.optBoolean("skip-cert-verify"))
         raw.optJSONObject("reality-opts")?.let { reality ->
             tls.put(
                 "reality",
                 JSONObject()
                     .put("enabled", true)
-                    .put("public_key", reality.optString("public-key"))
-                    .put("short_id", reality.optString("short-id")),
+                    .put("public_key", reality.optClean("public-key"))
+                    .put("short_id", reality.optClean("short-id")),
             )
             tls.put(
                 "utls",
                 JSONObject()
                     .put("enabled", true)
-                    .put(
-                        "fingerprint",
-                        raw.optString("client-fingerprint").ifBlank { "chrome" },
-                    ),
+                    .put("fingerprint", raw.optClean("client-fingerprint", "chrome")),
             )
         }
         outbound.put("tls", tls)
     }
 
     private fun addTransport(outbound: JSONObject, raw: JSONObject) {
-        when (raw.optString("network")) {
+        when (raw.optClean("network")) {
             "ws" -> {
                 val options = raw.optJSONObject("ws-opts") ?: JSONObject()
                 val transport = JSONObject()
                     .put("type", "ws")
-                    .put("path", options.optString("path", "/"))
+                    .put("path", options.optClean("path", "/"))
                 options.optJSONObject("headers")?.let { transport.put("headers", it) }
                 outbound.put("transport", transport)
             }
@@ -513,7 +542,7 @@ object SingBoxConfigBuilder {
                 "transport",
                 JSONObject()
                     .put("type", "grpc")
-                    .put("service_name", raw.optString("grpc-service-name")),
+                    .put("service_name", raw.optClean("grpc-service-name")),
             )
         }
     }
