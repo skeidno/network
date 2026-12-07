@@ -183,11 +183,10 @@ pub fn validate_rule(rule: &RoutingRule) -> Vec<String> {
     errors
 }
 
-fn parse_cidr(value: &str) -> Option<()> {
-    let (addr, prefix) = match value.split_once('/') {
-        Some((addr, prefix)) => (addr, Some(prefix)),
-        None => (value, None),
-    };
+pub fn parse_cidr(value: &str) -> Option<()> {
+    // `IP-CIDR` 规则必须带掩码：mihomo 对 `IP-CIDR,1.2.3.4`（无 /prefix）会
+    // `payloadRule error` 整份配置被拒。裸 IP 不是合法 CIDR，这里直接判无效。
+    let (addr, prefix) = value.split_once('/')?;
     let octets: Vec<&str> = addr.split('.').collect();
     if octets.len() != 4 {
         return None;
@@ -201,11 +200,9 @@ fn parse_cidr(value: &str) -> Option<()> {
             return None;
         }
     }
-    if let Some(prefix) = prefix {
-        let bits: u32 = prefix.parse().ok()?;
-        if bits > 32 {
-            return None;
-        }
+    let bits: u32 = prefix.parse().ok()?;
+    if bits > 32 {
+        return None;
     }
     Some(())
 }

@@ -959,6 +959,19 @@ fn rules_from_patch(patch: &Value) -> Result<Vec<RoutingRule>, String> {
         return Err("请至少填写一条匹配内容".into());
     }
 
+    // `IP-CIDR` 规则要求带掩码（如 1.2.3.0/24）；缺掩码的裸 IP 存进去后，
+    // mihomo 渲染时 `IP-CIDR,198.12.77.187,...` 直接 `payloadRule error`，
+    // 整份配置被拒、内核退出。这里在落盘前就挡掉，别等到开内核才崩。
+    if rule_type == "IP-CIDR" {
+        for value in &values {
+            if crate::portable::parse_cidr(value).is_none() {
+                return Err(format!(
+                    "IP/CIDR 规则需要带掩码，例如 1.2.3.0/24（当前：{value}）"
+                ));
+            }
+        }
+    }
+
     Ok(values
         .into_iter()
         .map(|value| RoutingRule {
@@ -3034,6 +3047,22 @@ mod tests {
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].rule_type, "IP-CIDR");
         assert_eq!(rules[0].value, "1.2.3.0/24");
+    }
+
+    #[test]
+    fn rule_patch_rejects_ip_cidr_without_mask() {
+        // 缺掩码的裸 IP 存进去后渲染成 `IP-CIDR,198.12.77.187,...`，
+        // mihomo 直接 `payloadRule error` 整份配置被拒 —— 必须在添加时拒绝。
+        for bad in ["198.12.77.187", "1.2.3.4", "10.0.0.1", "1.2.3.999/24", "1.2.3.0/33"] {
+            let patch = json!({ "ruleType": "IP-CIDR", "value": bad, "target": "CLASH" });
+            let err = rules_from_patch(&patch).unwrap_err();
+            assert!(err.contains("掩码"), "裸 IP/非法 CIDR 应报错并提示带掩码：{err}");
+        }
+        // 合法 CIDR 不受影响
+        assert!(rules_from_patch(&json!({
+            "ruleType": "IP-CIDR", "value": "198.12.77.187/32", "target": "CLASH"
+        }))
+        .is_ok());
     }
 
     #[test]

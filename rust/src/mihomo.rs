@@ -528,8 +528,15 @@ pub fn build(config: &AppConfig) -> Value {
                     .rules
                     .iter()
                     // 空值规则必须排除：`DOMAIN-SUFFIX,,X` 会让 mihomo 直接 fatal 退出，
-                    // 整个接管都起不来（见 RoutingRule::is_complete 的说明）。
-                    .filter(|rule| rule.enabled && rule.is_complete())
+                    // 整个接管都起不来（见 RoutingRule::is_complete 的说明）。同样要
+                    // 挡掉非法 CIDR（如缺掩码的裸 IP）：`IP-CIDR,1.2.3.4` 会 `payloadRule
+                    // error`，整份配置被拒。渲染前跳过，避免历史脏数据把内核带崩。
+                    .filter(|rule| {
+                        rule.enabled
+                            && rule.is_complete()
+                            && (rule.rule_type != "IP-CIDR"
+                                || crate::portable::parse_cidr(&rule.value).is_some())
+                    })
                     .map(|rule| rule_line(rule, &available, &fallback)),
             );
             target_name(&config.default_target)
