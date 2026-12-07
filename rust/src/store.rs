@@ -4,6 +4,7 @@ use std::path::Path;
 use crate::models::{
     AppConfig, RoutingRule, COMMON_CHINA_GROUP, COMMON_OVERSEAS_GROUP, DEFAULT_DIRECT_DOMAINS,
     DEFAULT_PROXY_DOMAINS, DEFAULT_PROXY_KEYWORDS, PROXY_DOMAINS_V11, PROXY_DOMAINS_V17_ADDED,
+    PROXY_IPS_V18_ADDED,
 };
 use crate::paths::settings_path;
 
@@ -95,6 +96,9 @@ fn migrate(config: &mut AppConfig, stored_version: i64) -> bool {
     }
     if stored_version < 17 {
         changed = append_domains(config, PROXY_DOMAINS_V17_ADDED) || changed;
+    }
+    if stored_version < 18 {
+        changed = append_ip_cidrs(config, PROXY_IPS_V18_ADDED) || changed;
     }
     changed
 }
@@ -235,6 +239,57 @@ fn append_new_domains(config: &mut AppConfig) -> bool {
         .filter(|(domain, _)| !PROXY_DOMAINS_V11.contains(domain))
         .collect();
     append_domains(config, &candidates)
+}
+
+/// 把 `candidates` 里还缺的内置 IP/CIDR 补进海外组。
+///
+/// 与 [`append_domains`] 同一套迁移语义（沿用组内成员去向/开关、整组被删不重建、
+/// 插在组内最后一条之后），区别只在 `rule_type` 用 `IP-CIDR`：`DOMAIN-SUFFIX` 对
+/// 靠 IP 直连访问的目标不生效，所以 IP 规则必须单独记增量、单独追加。
+fn append_ip_cidrs(config: &mut AppConfig, candidates: &[(&str, &str)]) -> bool {
+    let mut insert_after: Option<usize> = None;
+    let mut sample: Option<(String, bool)> = None;
+    let mut present: Vec<String> = Vec::new();
+    for (index, rule) in config.rules.iter().enumerate() {
+        present.push(crate::mihomo::normalize_rule_value(
+            &rule.rule_type,
+            &rule.value,
+        ));
+        let in_group = rule.group == COMMON_OVERSEAS_GROUP
+            || (rule.rule_type == "DOMAIN-SUFFIX"
+                && PROXY_DOMAINS_V11
+                    .iter()
+                    .any(|domain| *domain == rule.value));
+        if in_group {
+            if sample.is_none() {
+                sample = Some((rule.target.clone(), rule.enabled));
+            }
+            insert_after = Some(index + 1);
+        }
+    }
+    let Some(position) = insert_after else {
+        return false;
+    };
+    let (target, enabled) = sample.unwrap_or_else(|| ("CLASH".to_string(), true));
+    let added: Vec<RoutingRule> = candidates
+        .iter()
+        .filter(|(cidr, _)| !present.iter().any(|value| value == *cidr))
+        .map(|(cidr, label)| RoutingRule {
+            rule_type: "IP-CIDR".into(),
+            value: (*cidr).into(),
+            target: target.clone(),
+            enabled,
+            note: (*label).into(),
+            group: COMMON_OVERSEAS_GROUP.into(),
+        })
+        .collect();
+    if added.is_empty() {
+        return false;
+    }
+    let tail = config.rules.split_off(position);
+    config.rules.extend(added);
+    config.rules.extend(tail);
+    true
 }
 
 /// 把 `candidates` 里还缺的内置域名补进海外组。
@@ -640,6 +695,49 @@ mod tests {
             .rules
             .iter()
             .any(|rule| rule.value == "openai.azure.com"));
+    }
+
+    #[test]
+    fn v18_migration_seeds_ip_cidr_once() {
+        // 模拟 v17 老配置：默认规则齐全，唯独还没有本次新增的服务器 IP。
+        let mut config = AppConfig::default();
+        config.rules = default_routing_rules();
+        config.version = 17;
+
+        assert!(migrate(&mut config, 17), "v17 升级必须补上新 IP 规则");
+        let hits: Vec<&RoutingRule> = config
+            .rules
+            .iter()
+            .filter(|rule| rule.value == "198.12.77.187/32")
+            .collect();
+        assert_eq!(hits.len(), 1, "只补一条，不能重复");
+        assert_eq!(hits[0].rule_type, "IP-CIDR");
+        assert_eq!(hits[0].group, COMMON_OVERSEAS_GROUP);
+        assert_eq!(hits[0].target, "CLASH");
+        assert!(hits[0].enabled, "补齐后不能变成半启用");
+        assert!(!migrate(&mut config, 18), "重复迁移不能加两遍");
+    }
+
+    #[test]
+    fn v18_migration_leaves_user_deleted_ip_alone() {
+        // 用户删掉过这条 IP 规则，v18 迁移不能再塞回来。
+        let mut config = AppConfig::default();
+        config.rules = default_routing_rules();
+        config.version = 17;
+
+        // 模拟用户已删除：默认规则里本就没有这条，直接跑迁移会补进来；
+        // 要验证「删掉后不被塞回」得先补进再删，覆盖真实顺序。
+        assert!(migrate(&mut config, 17));
+        config.rules.retain(|rule| rule.value != "198.12.77.187/32");
+        config.version = 18;
+
+        assert!(!migrate(&mut config, 18), "已到 v18 且被用户删除，不能再塞回");
+        assert!(
+            !config
+                .rules
+                .iter()
+                .any(|rule| rule.value == "198.12.77.187/32")
+        );
     }
 }
 

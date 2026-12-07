@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::IpAddr;
 
-pub const CONFIG_VERSION: i32 = 17;
+pub const CONFIG_VERSION: i32 = 18;
 pub const DEFAULT_SERVER_PROXY_PORT: i32 = 24443;
 pub const COMMON_OVERSEAS_GROUP: &str = "common-overseas";
 /// 「常用国内站点」规则组 id：一组直连规则，默认整组走 DIRECT。
@@ -624,6 +624,14 @@ pub const DEFAULT_PROXY_KEYWORDS: &[(&str, &str)] = &[
 /// 一起塞回来。这里按版本记增量，删过的旧条目就不受影响。
 /// 以后再扩清单，往这里加一条并把 CONFIG_VERSION +1 即可。
 pub const PROXY_DOMAINS_V17_ADDED: &[(&str, &str)] = &[("openai.azure.com", "Azure OpenAI")];
+
+/// 本次（v18）新加进内置海外规则、按 IP/CIDR 走代理的机器。
+///
+/// 内置清单本是纯域名（`DOMAIN-SUFFIX`），但有的目标只能靠 IP 直连访问，域名
+/// 规则对它无效。这里单独按版本记 IP 增量，`rule_type` 用 `IP-CIDR`，迁移逻辑
+/// 与域名增量一致（沿用海外组现有成员的去向与开关）。以后再加，往这里补一条
+/// 并把 [`CONFIG_VERSION`] +1。
+pub const PROXY_IPS_V18_ADDED: &[(&str, &str)] = &[("198.12.77.187/32", "用户服务器")];
 
 /// 上一版内置的域名快照（v12 之前）。
 ///

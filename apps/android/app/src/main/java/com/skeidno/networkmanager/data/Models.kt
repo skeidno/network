@@ -634,3 +634,27 @@ fun withDefaultOverseasDomainSeeds(domains: List<String>): List<String> {
     val present = domains.asSequence().map { it.lowercase() }.toSet()
     return domains + DEFAULT_PROXY_DOMAINS_SEED_V2.filterNot { it.lowercase() in present }
 }
+
+/**
+ * v3 播种：本次新加进内置海外规则、按 IP/CIDR 走代理的机器，与桌面端
+ * `PROXY_IPS_V18_ADDED` 一一对应。
+ *
+ * 内置清单本是纯域名，但靠 IP 直连访问的目标域名规则够不着，只能单独记一条
+ * `ip_cidr` 增量；同样只补增量，不把整份默认清单塞回去。
+ */
+val DEFAULT_PROXY_IPS_SEED_V3 = listOf("198.12.77.187/32")
+
+/** 补齐本次新增的内置 IP 规则；已有的一律保留，抽成纯函数便于单测。 */
+fun withDefaultServerIpSeeds(rules: List<PortableRule>): List<PortableRule> {
+    val present = rules.asSequence()
+        .filter { it.type == "ip_cidr" }
+        .map { it.value.lowercase() }
+        .toSet()
+    val seeds = portableRulesFromValues(
+        type = "ip_cidr",
+        values = DEFAULT_PROXY_IPS_SEED_V3,
+        target = FallbackTarget.Proxy,
+        note = "用户服务器",
+    )
+    return rules + seeds.filterNot { it.value.lowercase() in present }
+}

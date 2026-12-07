@@ -59,7 +59,9 @@ private const val PREF_RULE_SEED_VERSION = "ruleSeedVersion"
 private const val RULE_SEED_VERSION_KEYWORDS = 1
 /** v2：补 openai.azure.com 到内置海外组。 */
 private const val RULE_SEED_VERSION_AZURE_OPENAI = 2
-private const val RULE_SEED_VERSION_LATEST = RULE_SEED_VERSION_AZURE_OPENAI
+/** v3：补 198.12.77.187/32 到内置海外组（IP/CIDR 走代理）。 */
+private const val RULE_SEED_VERSION_SERVER_IP = 3
+private const val RULE_SEED_VERSION_LATEST = RULE_SEED_VERSION_SERVER_IP
 
 class AppRepository private constructor(private val context: Context) {
     private val profileStore = ProfileStore.get(context)
@@ -108,6 +110,12 @@ class AppRepository private constructor(private val context: Context) {
             val seeded = withDefaultOverseasDomainSeeds(next.ruleGroup.domains)
             if (seeded.size != next.ruleGroup.domains.size) {
                 next = next.copy(ruleGroup = next.ruleGroup.copy(domains = seeded))
+            }
+        }
+        if (seedVersion < RULE_SEED_VERSION_SERVER_IP) {
+            val seeded = withDefaultServerIpSeeds(next.portableRules)
+            if (seeded.size != next.portableRules.size) {
+                next = next.copy(portableRules = seeded)
             }
         }
         if (next != current) update(next)
@@ -778,7 +786,9 @@ class AppRepository private constructor(private val context: Context) {
                 // 老版本桌面端导出的文件里没有关键字兜底规则，导入会整份替换掉
                 // portableRules —— 这里必须显式补齐，否则「导入配置」反而把
                 // 默认规则弄丢了（不能只靠 init 的一次性播种，那个标记早已写过）。
-                portableRules = withDefaultProxyKeywords(chinaRules + rules),
+                portableRules = withDefaultServerIpSeeds(
+                    withDefaultProxyKeywords(chinaRules + rules),
+                ),
             ),
         )
         preferences.edit()
